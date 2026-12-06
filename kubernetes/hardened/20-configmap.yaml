@@ -1,0 +1,8 @@
+# Only NON-sensitive configuration belongs in a ConfigMap.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kubeshield-app-config
+  namespace: kubeshield-hardened
+data:
+  APP_LOG_LEVEL: "info"

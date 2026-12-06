@@ -1,0 +1,28 @@
+# --- secrets: never commit ---
+.env
+*.env
+!.env.example
+ansible/.lab-secrets/
+*.pem
+*.key
+.docker/
+kubeconfig*
+
+# --- generated ---
+reports/scans/
+reports/audit/
+reports/*.json
+!reports/.gitkeep
+frontend/dist/
+frontend/node_modules/
+backend/.venv/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# --- editors / OS ---
+.vscode/
+.idea/
+.DS_Store
+*.tsbuildinfo

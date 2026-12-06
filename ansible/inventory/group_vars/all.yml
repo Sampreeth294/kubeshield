@@ -1,0 +1,26 @@
+# ---------------------------------------------------------------------------
+# Shared variables for every KubeShield playbook.
+# Values come from environment variables (see .env.example) so nothing
+# sensitive is committed. None of these are secrets.
+# ---------------------------------------------------------------------------
+project_root: "{{ playbook_dir | dirname | dirname }}"
+
+minikube_profile: "{{ lookup('ansible.builtin.env', 'MINIKUBE_PROFILE') | default('kubeshield', true) }}"
+kube_context: "{{ minikube_profile }}"
+
+dockerhub_username: "{{ lookup('ansible.builtin.env', 'DOCKERHUB_USERNAME') | default('', true) }}"
+image_name: kubeshield
+image_prefix: "{{ (dockerhub_username ~ '/') if dockerhub_username else '' }}"
+insecure_image: "{{ image_prefix }}{{ image_name }}:insecure"
+hardened_image: "{{ image_prefix }}{{ image_name }}:hardened"
+
+insecure_namespace: kubeshield-insecure
+hardened_namespace: kubeshield-hardened
+app_name: kubeshield-app
+app_service_account: kubeshield-app
+app_secret_name: kubeshield-app-secret
+expected_uid: 10001
+
+manifests_dir: "{{ project_root }}/kubernetes"
+lab_secrets_dir: "{{ project_root }}/ansible/.lab-secrets"
+reports_dir: "{{ project_root }}/reports"

@@ -1,0 +1,12 @@
+# INSECURE secret handling: a credential stored in a ConfigMap.
+# ConfigMaps are not designed for secrets: they are readable by anyone with
+# configmap read access and are often printed in logs and dashboards.
+# (FAKE value, lab only.)
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kubeshield-app-config
+  namespace: kubeshield-insecure
+data:
+  APP_LOG_LEVEL: "debug"
+  APP_DB_PASSWORD: "lab-insecure-password-123"

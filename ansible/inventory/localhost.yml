@@ -1,0 +1,7 @@
+# KubeShield manages a LOCAL lab only: Ansible runs on this machine and talks
+# to Docker and the Minikube API server from here.
+all:
+  hosts:
+    localhost:
+      ansible_connection: local
+      ansible_python_interpreter: "{{ ansible_playbook_python }}"

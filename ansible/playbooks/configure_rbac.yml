@@ -1,0 +1,63 @@
+---
+# =============================================================================
+# configure_rbac.yml
+# Applies the least-privilege ServiceAccount/Role/RoleBinding for the hardened
+# app and PROVES the result with `kubectl auth can-i` impersonating the
+# ServiceAccount.
+# =============================================================================
+- name: Configure least-privilege RBAC
+  hosts: localhost
+  gather_facts: false
+  module_defaults:
+    group/kubernetes.core.k8s:
+      context: "{{ kube_context }}"
+  roles:
+    - kubeshield_preflight
+  vars:
+    sa_user: "system:serviceaccount:{{ hardened_namespace }}:{{ app_service_account }}"
+    # verb, resource, expected answer
+    permission_matrix:
+      - { verb: get,    resource: "configmaps/kubeshield-app-config", expected: "yes" }
+      - { verb: get,    resource: secrets,      expected: "no" }
+      - { verb: list,   resource: secrets,      expected: "no" }
+      - { verb: create, resource: pods,         expected: "no" }
+      - { verb: delete, resource: deployments,  expected: "no" }
+      - { verb: create, resource: rolebindings, expected: "no" }
+      - { verb: "*",    resource: "*",          expected: "no" }
+  tasks:
+    - name: Apply hardened RBAC manifest
+      kubernetes.core.k8s:
+        state: present
+        src: "{{ manifests_dir }}/rbac/hardened-rbac.yaml"
+
+    - name: Check permissions with kubectl auth can-i
+      ansible.builtin.command:
+        argv:
+          - kubectl
+          - --context
+          - "{{ kube_context }}"
+          - auth
+          - can-i
+          - "{{ item.verb }}"
+          - "{{ item.resource }}"
+          - -n
+          - "{{ hardened_namespace }}"
+          - --as
+          - "{{ sa_user }}"
+      loop: "{{ permission_matrix }}"
+      loop_control:
+        label: "{{ item.verb }} {{ item.resource }} (expect {{ item.expected }})"
+      register: can_i
+      changed_when: false
+      failed_when: false   # can-i exits 1 for "no"; we assert below
+
+    - name: VERIFY - every permission matches the least-privilege matrix
+      ansible.builtin.assert:
+        that:
+          - item.stdout | trim == item.item.expected
+        fail_msg: "can-i {{ item.item.verb }} {{ item.item.resource }} returned '{{ item.stdout | trim }}', expected '{{ item.item.expected }}'"
+        success_msg: "can-i {{ item.item.verb }} {{ item.item.resource }} = {{ item.stdout | trim }}"
+        quiet: false
+      loop: "{{ can_i.results }}"
+      loop_control:
+        label: "{{ item.item.verb }} {{ item.item.resource }}"

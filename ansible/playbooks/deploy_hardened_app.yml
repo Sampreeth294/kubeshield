@@ -1,0 +1,71 @@
+---
+# =============================================================================
+# deploy_hardened_app.yml
+# Deploys the hardened application (ConfigMap, Deployment, Service,
+# NetworkPolicies) and waits until the rollout is Available.
+# Requires: create_namespaces, configure_rbac, configure_secrets.
+# =============================================================================
+- name: Deploy hardened application
+  hosts: localhost
+  gather_facts: false
+  module_defaults:
+    group/kubernetes.core.k8s:
+      context: "{{ kube_context }}"
+  roles:
+    - kubeshield_preflight
+  tasks:
+    - name: Check prerequisites exist (ServiceAccount and Secret)
+      kubernetes.core.k8s_info:
+        kind: "{{ item.kind }}"
+        name: "{{ item.name }}"
+        namespace: "{{ hardened_namespace }}"
+      loop:
+        - { kind: ServiceAccount, name: "{{ app_service_account }}" }
+        - { kind: Secret, name: "{{ app_secret_name }}" }
+      register: prereqs
+      no_log: true
+
+    - name: VERIFY - prerequisites are present
+      ansible.builtin.assert:
+        that:
+          - prereqs.results | map(attribute='resources') | map('length') | min == 1
+        fail_msg: "Run configure_rbac.yml and configure_secrets.yml first."
+        success_msg: "ServiceAccount and Secret present"
+
+    - name: Apply ConfigMap and Service
+      kubernetes.core.k8s:
+        state: present
+        src: "{{ item }}"
+      loop:
+        - "{{ manifests_dir }}/hardened/20-configmap.yaml"
+        - "{{ manifests_dir }}/hardened/40-service.yaml"
+
+    - name: Apply NetworkPolicies
+      kubernetes.core.k8s:
+        state: present
+        src: "{{ item }}"
+      loop: "{{ query('ansible.builtin.fileglob', manifests_dir ~ '/network-policies/*.yaml') | sort }}"
+
+    - name: Apply the hardened Deployment with image {{ hardened_image }}
+      kubernetes.core.k8s:
+        state: present
+        definition: "{{ lookup('ansible.builtin.file', manifests_dir ~ '/hardened/30-deployment.yaml') | replace('image: kubeshield:hardened', 'image: ' ~ hardened_image) | from_yaml }}"
+        wait: true
+        wait_condition:
+          type: Available
+          status: "True"
+        wait_timeout: 180
+
+    - name: Read the Deployment status
+      kubernetes.core.k8s_info:
+        kind: Deployment
+        name: "{{ app_name }}"
+        namespace: "{{ hardened_namespace }}"
+      register: deploy_info
+
+    - name: VERIFY - all replicas are ready
+      ansible.builtin.assert:
+        that:
+          - deploy_info.resources[0].status.readyReplicas | default(0) == deploy_info.resources[0].spec.replicas
+        fail_msg: "Only {{ deploy_info.resources[0].status.readyReplicas | default(0) }}/{{ deploy_info.resources[0].spec.replicas }} replicas ready"
+        success_msg: "{{ deploy_info.resources[0].status.readyReplicas }}/{{ deploy_info.resources[0].spec.replicas }} replicas ready"

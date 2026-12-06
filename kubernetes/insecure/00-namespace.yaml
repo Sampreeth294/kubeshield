@@ -1,0 +1,11 @@
+# INSECURE lab namespace.
+# Pod Security Admission is explicitly set to "privileged" (no restrictions),
+# which is what allows the insecure workload below to be admitted.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: kubeshield-insecure
+  labels:
+    app.kubernetes.io/part-of: kubeshield
+    kubeshield.io/environment: insecure
+    pod-security.kubernetes.io/enforce: privileged

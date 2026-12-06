@@ -1,0 +1,25 @@
+---
+# Asks the RUNNING application what it can actually do (uid, capabilities,
+# writable filesystem, seccomp ...) via its /security endpoint, executed
+# inside the pod. This verifies the real effect of the SecurityContext rather
+# than trusting the manifest.
+- name: Read runtime security facts from the running pod
+  ansible.builtin.command:
+    argv:
+      - kubectl
+      - --context
+      - "{{ kube_context }}"
+      - -n
+      - "{{ runtime_check_namespace }}"
+      - exec
+      - "deploy/{{ app_name }}"
+      - --
+      - python
+      - -c
+      - "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8080/security', timeout=5).read().decode())"
+  register: runtime_raw
+  changed_when: false
+
+- name: Parse runtime facts
+  ansible.builtin.set_fact:
+    runtime_facts: "{{ runtime_raw.stdout | from_json }}"

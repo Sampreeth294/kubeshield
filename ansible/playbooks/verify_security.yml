@@ -1,0 +1,189 @@
+---
+# =============================================================================
+# verify_security.yml
+# Independently verifies the hardened environment against the live cluster
+# and writes reports/verify_security_latest.json. Every check is collected
+# first (so one failure does not hide the others); the play fails at the end
+# if ANY check failed. A check that could not be evaluated is "unknown",
+# which also counts as a failure - we never claim success without evidence.
+# =============================================================================
+- name: Verify KubeShield hardening
+  hosts: localhost
+  gather_facts: false
+  module_defaults:
+    group/kubernetes.core.k8s:
+      context: "{{ kube_context }}"
+  roles:
+    - kubeshield_preflight
+  vars:
+    sa_user: "system:serviceaccount:{{ hardened_namespace }}:{{ app_service_account }}"
+    hardened_url: "http://{{ app_name }}.{{ hardened_namespace }}.svc.cluster.local/healthz"
+    insecure_url: "http://{{ app_name }}.{{ insecure_namespace }}.svc.cluster.local/healthz"
+    checks: []
+  tasks:
+    # ---------------------------------------------------------------- inputs
+    - name: Read namespace
+      kubernetes.core.k8s_info:
+        kind: Namespace
+        name: "{{ hardened_namespace }}"
+      register: ns
+
+    - name: Read Deployment
+      kubernetes.core.k8s_info:
+        kind: Deployment
+        name: "{{ app_name }}"
+        namespace: "{{ hardened_namespace }}"
+      register: deploy
+
+    - name: Read NetworkPolicies
+      kubernetes.core.k8s_info:
+        kind: NetworkPolicy
+        namespace: "{{ hardened_namespace }}"
+      register: netpols
+
+    - name: Read Secret metadata
+      kubernetes.core.k8s_info:
+        kind: Secret
+        name: "{{ app_secret_name }}"
+        namespace: "{{ hardened_namespace }}"
+      register: secret_raw
+      no_log: true
+
+    - name: Keep only the Secret's key names
+      ansible.builtin.set_fact:
+        secret_keys: "{{ (secret_raw.resources[0].data | default({})).keys() | list | sort if secret_raw.resources else [] }}"
+      no_log: true
+
+    - name: RBAC - kubectl auth can-i as the app ServiceAccount
+      ansible.builtin.command:
+        argv: [kubectl, --context, "{{ kube_context }}", auth, can-i, "{{ item.0 }}", "{{ item.1 }}",
+               -n, "{{ hardened_namespace }}", --as, "{{ sa_user }}"]
+      loop:
+        - [list, secrets]
+        - [get, "secrets/{{ app_secret_name }}"]
+        - [create, pods]
+        - ["*", "*"]
+      register: can_i
+      changed_when: false
+      failed_when: false
+
+    - name: Runtime facts from inside the hardened container
+      ansible.builtin.include_role:
+        name: kubeshield_runtime_check
+        apply:
+          ignore_errors: true
+      vars:
+        runtime_check_namespace: "{{ hardened_namespace }}"
+
+    - name: NetworkPolicy probe - cross-namespace access (must be BLOCKED)
+      ansible.builtin.include_role:
+        name: kubeshield_network_probe
+      vars:
+        probe_name: kubeshield-np-probe-cross
+        probe_namespace: "{{ insecure_namespace }}"
+        probe_url: "{{ hardened_url }}"
+
+    - name: Save cross-namespace result
+      ansible.builtin.set_fact:
+        np_cross_reachable: "{{ probe_reachable }}"
+
+    - name: NetworkPolicy probe - authorised in-namespace client (must SUCCEED)
+      ansible.builtin.include_role:
+        name: kubeshield_network_probe
+      vars:
+        probe_name: kubeshield-np-probe-allowed
+        probe_namespace: "{{ hardened_namespace }}"
+        probe_url: "{{ hardened_url }}"
+        probe_labels:
+          kubeshield.io/access: "true"
+
+    - name: Save authorised-client result
+      ansible.builtin.set_fact:
+        np_allowed_reachable: "{{ probe_reachable }}"
+
+    # ------------------------------------------------------------ evaluation
+    - name: Build check results
+      ansible.builtin.set_fact:
+        ctr: "{{ deploy.resources[0].spec.template.spec.containers[0] if deploy.resources else {} }}"
+        pod: "{{ deploy.resources[0].spec.template.spec if deploy.resources else {} }}"
+        rt: "{{ runtime_facts | default({}) }}"
+        canmap: "{{ dict(can_i.results | map(attribute='item') | map('join', ' ') | zip(can_i.results | map(attribute='stdout') | map('trim'))) }}"
+
+    - name: Evaluate checks
+      ansible.builtin.set_fact:
+        checks:
+          - { id: PS-01, category: pod_security, title: "Namespace enforces restricted PSS",
+              status: "{{ 'pass' if (ns.resources[0].metadata.labels | default({})).get('pod-security.kubernetes.io/enforce') == 'restricted' else 'fail' }}" }
+          - { id: RB-01, category: rbac, title: "App SA cannot list secrets",
+              status: "{{ 'pass' if canmap['list secrets'] == 'no' else 'fail' }}" }
+          - { id: RB-02, category: rbac, title: "App SA cannot read the app Secret",
+              status: "{{ 'pass' if canmap['get secrets/' ~ app_secret_name] == 'no' else 'fail' }}" }
+          - { id: RB-03, category: rbac, title: "App SA cannot create pods",
+              status: "{{ 'pass' if canmap['create pods'] == 'no' else 'fail' }}" }
+          - { id: RB-04, category: rbac, title: "App SA has no wildcard permissions",
+              status: "{{ 'pass' if canmap['* *'] == 'no' else 'fail' }}" }
+          - { id: RB-05, category: rbac, title: "Service account token not auto-mounted",
+              status: "{{ 'pass' if pod.automountServiceAccountToken | default(true) == false else 'fail' }}" }
+          - { id: SE-01, category: secrets, title: "Secret exists with expected keys",
+              status: "{{ 'pass' if secret_keys == ['api-key', 'db-password'] else 'fail' }}" }
+          - { id: SE-02, category: secrets, title: "Secret delivered to the running app",
+              status: "{{ 'unknown' if not rt else ('pass' if rt.secret_env_present.APP_DB_PASSWORD and 'api-key' in rt.secret_files_mounted else 'fail') }}" }
+          - { id: SC-01, category: security_context, title: "Runs as non-root UID {{ expected_uid }}",
+              status: "{{ 'unknown' if not rt else ('pass' if rt.uid == expected_uid and not rt.running_as_root else 'fail') }}" }
+          - { id: SC-02, category: privilege_escalation, title: "Privilege escalation disabled (no_new_privs)",
+              status: "{{ 'unknown' if not rt else ('pass' if rt.no_new_privs else 'fail') }}" }
+          - { id: SC-03, category: filesystem, title: "Root filesystem is read-only",
+              status: "{{ 'unknown' if not rt else ('pass' if not rt.root_filesystem_writable else 'fail') }}" }
+          - { id: SC-04, category: capabilities, title: "All Linux capabilities dropped",
+              status: "{{ 'unknown' if not rt else ('pass' if rt.effective_capabilities == '0000000000000000' else 'fail') }}" }
+          - { id: SC-05, category: security_context, title: "Seccomp RuntimeDefault active",
+              status: "{{ 'unknown' if not rt else ('pass' if rt.seccomp == 'filter' else 'fail') }}" }
+          - { id: RL-01, category: resource_limits, title: "CPU and memory requests and limits set",
+              status: "{{ 'pass' if (ctr.resources.requests.cpu is defined and ctr.resources.requests.memory is defined and ctr.resources.limits.cpu is defined and ctr.resources.limits.memory is defined) else 'fail' }}" }
+          - { id: PR-01, category: health_checks, title: "Liveness and readiness probes configured",
+              status: "{{ 'pass' if (ctr.livenessProbe is defined and ctr.readinessProbe is defined) else 'fail' }}" }
+          - { id: NP-01, category: network_policy, title: "Default-deny NetworkPolicy present",
+              status: "{{ 'pass' if 'default-deny-all' in (netpols.resources | map(attribute='metadata.name') | list) else 'fail' }}" }
+          - { id: NP-02, category: network_policy, title: "Cross-namespace traffic is blocked (enforced)",
+              status: "{{ 'fail' if np_cross_reachable | bool else ('pass' if np_allowed_reachable | bool else 'unknown') }}" }
+          - { id: NP-03, category: network_policy, title: "Authorised in-namespace client can connect",
+              status: "{{ 'pass' if np_allowed_reachable | bool else 'fail' }}" }
+
+    - name: Summarise
+      ansible.builtin.set_fact:
+        summary:
+          passed: "{{ checks | selectattr('status', 'equalto', 'pass') | list | length }}"
+          failed: "{{ checks | selectattr('status', 'equalto', 'fail') | list | length }}"
+          unknown: "{{ checks | selectattr('status', 'equalto', 'unknown') | list | length }}"
+          total: "{{ checks | length }}"
+
+    - name: Write verification report
+      ansible.builtin.copy:
+        dest: "{{ reports_dir }}/verify_security_latest.json"
+        mode: "0644"
+        content: >-
+          {{ {'generated_by': 'ansible/playbooks/verify_security.yml',
+              'namespace': hardened_namespace,
+              'context': kube_context,
+              'checks': checks,
+              'summary': summary,
+              'runtime': rt | dict2items | rejectattr('key', 'in', ['secret_env_present']) | items2dict,
+              'network_probes': {'cross_namespace_reachable': np_cross_reachable | bool,
+                                 'authorised_client_reachable': np_allowed_reachable | bool}} | to_nice_json }}
+
+    - name: Show results
+      ansible.builtin.debug:
+        msg: "{{ item.status | upper }}  {{ item.id }}  {{ item.title }}"
+      loop: "{{ checks }}"
+      loop_control:
+        label: "{{ item.id }}"
+
+    - name: VERIFY - all checks passed
+      ansible.builtin.assert:
+        that:
+          - summary.failed | int == 0
+          - summary.unknown | int == 0
+        fail_msg: >-
+          {{ summary.failed }} failed / {{ summary.unknown }} unknown:
+          {{ checks | rejectattr('status', 'equalto', 'pass') | map(attribute='id') | join(', ') }}
+        success_msg: "All {{ summary.total }} security checks passed"

@@ -1,0 +1,92 @@
+---
+# =============================================================================
+# docker_security.yml
+# Builds the HARDENED image, verifies its security properties with
+# `docker image inspect`, and makes it available inside Minikube.
+# Does NOT change host Docker daemon configuration.
+#
+# Idempotency: the build uses Docker's layer cache; the task only reports
+# "changed" when the resulting image ID differs from the previous one.
+# =============================================================================
+- name: Docker image security
+  hosts: localhost
+  gather_facts: false
+  vars:
+    build_insecure: false
+  tasks:
+    - name: Record the current hardened image ID (if any)
+      ansible.builtin.command:
+        argv: [docker, image, inspect, --format, !unsafe "{{.Id}}", "{{ hardened_image }}"]
+      register: image_before
+      changed_when: false
+      failed_when: false
+
+    - name: Build the hardened image
+      ansible.builtin.command:
+        argv:
+          - docker
+          - build
+          - --tag
+          - "{{ hardened_image }}"
+          - --file
+          - "{{ project_root }}/docker/hardened/Dockerfile"
+          - "{{ project_root }}/sample-app"
+      register: build_hardened
+      changed_when: false
+
+    - name: Optionally build the insecure image (for comparison)
+      ansible.builtin.command:
+        argv:
+          - docker
+          - build
+          - --tag
+          - "{{ insecure_image }}"
+          - --file
+          - "{{ project_root }}/docker/insecure/Dockerfile"
+          - "{{ project_root }}/sample-app"
+      when: build_insecure | bool
+      changed_when: false
+
+    - name: Inspect the hardened image configuration
+      ansible.builtin.command:
+        argv: [docker, image, inspect, --format, !unsafe "{{json .}}", "{{ hardened_image }}"]
+      register: image_inspect
+      changed_when: image_before.rc != 0 or (image_inspect.stdout | from_json).Id != image_before.stdout | trim
+
+    - name: Extract security-relevant facts
+      ansible.builtin.set_fact:
+        image_user: "{{ (image_inspect.stdout | from_json).Config.User | default('') }}"
+        image_env_names: "{{ (image_inspect.stdout | from_json).Config.Env | default([]) | map('regex_replace', '=.*$', '') | list }}"
+        image_size_mb: "{{ (((image_inspect.stdout | from_json).Size | int) / 1048576) | round(1) }}"
+
+    - name: VERIFY - image runs as a non-root user
+      ansible.builtin.assert:
+        that:
+          - image_user | length > 0
+          - image_user.split(':')[0] not in ['root', '0']
+        fail_msg: "Image user is '{{ image_user | default('root', true) }}' - must be non-root"
+        success_msg: "Image runs as user {{ image_user }}"
+
+    - name: VERIFY - no credentials baked into image environment
+      ansible.builtin.assert:
+        that:
+          - image_env_names | select('search', '(?i)(password|secret|token|api_key)') | list | length == 0
+        fail_msg: "Secret-like environment variables found in image: {{ image_env_names | select('search', '(?i)(password|secret|token|api_key)') | list }}"
+        success_msg: "No secret-like environment variables in the image"
+
+    - name: Report image size
+      ansible.builtin.debug:
+        msg: "Hardened image {{ hardened_image }} is {{ image_size_mb }} MB"
+
+    - name: List images present inside Minikube
+      ansible.builtin.command:
+        argv: [minikube, -p, "{{ minikube_profile }}", image, ls]
+      register: minikube_images
+      changed_when: false
+
+    - name: Load the hardened image into Minikube (only when new or changed)
+      ansible.builtin.command:
+        argv: [minikube, -p, "{{ minikube_profile }}", image, load, --overwrite=true, "{{ hardened_image }}"]
+      when: >-
+        image_inspect is changed or
+        (hardened_image if '/' in hardened_image else 'docker.io/library/' ~ hardened_image) not in minikube_images.stdout

@@ -1,0 +1,30 @@
+---
+# Fails fast with a clear message if the lab prerequisites are missing.
+- name: Check that the Python kubernetes client is available to Ansible
+  ansible.builtin.command:
+    argv: ["{{ ansible_playbook_python }}", "-c", "import kubernetes; print(kubernetes.__version__)"]
+  register: k8s_client
+  changed_when: false
+  failed_when: false
+
+- name: Explain how to install the kubernetes client
+  ansible.builtin.fail:
+    msg: >-
+      The Python 'kubernetes' package is missing for {{ ansible_playbook_python }}.
+      Install it into the same environment as Ansible
+      (e.g. pip install kubernetes in the backend virtualenv).
+  when: k8s_client.rc != 0
+
+- name: Check that the Minikube cluster '{{ kube_context }}' is reachable
+  ansible.builtin.command:
+    argv: [kubectl, --context, "{{ kube_context }}", get, --raw, /readyz, --request-timeout=10s]
+  register: api_ready
+  changed_when: false
+  failed_when: false
+
+- name: Explain how to start the cluster
+  ansible.builtin.fail:
+    msg: >-
+      Kubernetes context '{{ kube_context }}' is not reachable
+      ({{ (api_ready.stderr | default('') | trim) or (api_ready.msg | default('kubectl not found')) }}). Start it with scripts/minikube-start.sh.
+  when: api_ready.rc != 0 or api_ready.stdout | trim != 'ok'

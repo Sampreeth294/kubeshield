@@ -1,0 +1,49 @@
+# INSECURE Deployment - every weakness is intentional and detected by the
+# KubeShield audit engine. For lab safety we do NOT use privileged: true,
+# hostPath, hostNetwork or hostPID, which could affect the Minikube node.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kubeshield-app
+  namespace: kubeshield-insecure
+  labels:
+    app.kubernetes.io/name: kubeshield-app
+    kubeshield.io/environment: insecure
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: kubeshield-app
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: kubeshield-app
+        kubeshield.io/environment: insecure
+    spec:
+      serviceAccountName: kubeshield-app      # bound to the wildcard Role
+      containers:
+        - name: app
+          image: kubeshield:insecure
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8080
+          env:
+            - name: APP_ENVIRONMENT
+              value: insecure
+            # Plain-text credential directly in the pod spec (visible to
+            # anyone who can `kubectl get deploy -o yaml`).
+            - name: APP_API_KEY
+              value: "lab-fake-api-key-abcdef"
+          envFrom:
+            - configMapRef:
+                name: kubeshield-app-config
+          securityContext:
+            runAsUser: 0                      # root
+            allowPrivilegeEscalation: true    # setuid binaries can escalate
+            readOnlyRootFilesystem: false     # attacker can modify the image FS
+            capabilities:
+              add: ["NET_RAW"]                # extra kernel capability
+            seccompProfile:
+              type: Unconfined                # no syscall filtering
+          # No resources: a single pod can exhaust the node.
+          # No liveness/readiness probes: broken pods keep receiving traffic.

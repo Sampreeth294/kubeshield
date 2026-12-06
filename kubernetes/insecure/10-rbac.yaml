@@ -1,0 +1,35 @@
+# INSECURE RBAC: the application's ServiceAccount can do ANYTHING inside the
+# namespace (wildcard apiGroups/resources/verbs), including reading Secrets
+# and creating pods. If the app is compromised, so is the whole namespace.
+# (Scoped to the namespace on purpose - we never grant cluster-admin, even in
+# the lab, so the demonstration cannot damage the rest of Minikube.)
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: kubeshield-app
+  namespace: kubeshield-insecure
+# automountServiceAccountToken defaults to true -> API token inside every pod
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: kubeshield-app-admin
+  namespace: kubeshield-insecure
+rules:
+  - apiGroups: ["*"]
+    resources: ["*"]
+    verbs: ["*"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: kubeshield-app-admin
+  namespace: kubeshield-insecure
+subjects:
+  - kind: ServiceAccount
+    name: kubeshield-app
+    namespace: kubeshield-insecure
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: kubeshield-app-admin

@@ -1,0 +1,49 @@
+---
+# =============================================================================
+# create_namespaces.yml
+# Creates the two lab namespaces and applies Pod Security Admission labels:
+#   kubeshield-insecure -> enforce=privileged (lab demonstration)
+#   kubeshield-hardened -> enforce=restricted
+# =============================================================================
+- name: Create KubeShield namespaces
+  hosts: localhost
+  gather_facts: false
+  module_defaults:
+    group/kubernetes.core.k8s:
+      context: "{{ kube_context }}"
+  roles:
+    - kubeshield_preflight
+  tasks:
+    - name: Apply namespace manifests
+      kubernetes.core.k8s:
+        state: present
+        src: "{{ item }}"
+      loop:
+        - "{{ manifests_dir }}/insecure/00-namespace.yaml"
+        - "{{ manifests_dir }}/hardened/00-namespace.yaml"
+
+    - name: Read back the hardened namespace
+      kubernetes.core.k8s_info:
+        kind: Namespace
+        name: "{{ hardened_namespace }}"
+      register: hardened_ns
+
+    - name: VERIFY - hardened namespace enforces the restricted Pod Security Standard
+      ansible.builtin.assert:
+        that:
+          - hardened_ns.resources | length == 1
+          - hardened_ns.resources[0].metadata.labels['pod-security.kubernetes.io/enforce'] == 'restricted'
+        fail_msg: "Namespace {{ hardened_namespace }} is missing enforce=restricted"
+        success_msg: "{{ hardened_namespace }} enforces restricted"
+
+    - name: Read back the insecure namespace
+      kubernetes.core.k8s_info:
+        kind: Namespace
+        name: "{{ insecure_namespace }}"
+      register: insecure_ns
+
+    - name: VERIFY - insecure namespace exists
+      ansible.builtin.assert:
+        that:
+          - insecure_ns.resources | length == 1
+        success_msg: "{{ insecure_namespace }} exists"

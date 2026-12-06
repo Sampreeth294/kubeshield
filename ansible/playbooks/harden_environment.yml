@@ -1,0 +1,17 @@
+---
+# =============================================================================
+# harden_environment.yml - the complete hardening workflow from the terminal.
+# The KubeShield "HARDEN ENVIRONMENT" button runs the same playbooks one by
+# one (so each run is recorded separately), surrounded by a pre-scan,
+# post-scan and report generation.
+#
+#   ansible-playbook ansible/playbooks/harden_environment.yml
+# =============================================================================
+- import_playbook: docker_security.yml
+- import_playbook: create_namespaces.yml
+- import_playbook: configure_rbac.yml
+- import_playbook: configure_secrets.yml
+- import_playbook: deploy_hardened_app.yml
+- import_playbook: harden_security_context.yml
+- import_playbook: configure_resource_limits.yml
+- import_playbook: verify_security.yml

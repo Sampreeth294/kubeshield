@@ -1,0 +1,97 @@
+---
+# =============================================================================
+# harden_security_context.yml
+# Enforces the required SecurityContext on the hardened Deployment
+# (strategic-merge patch, so it is safe to re-run) and verifies the effect
+# INSIDE the running container.
+# =============================================================================
+- name: Harden SecurityContext
+  hosts: localhost
+  gather_facts: false
+  module_defaults:
+    group/kubernetes.core.k8s:
+      context: "{{ kube_context }}"
+  roles:
+    - kubeshield_preflight
+  tasks:
+    - name: Patch pod and container SecurityContext
+      kubernetes.core.k8s:
+        state: patched
+        kind: Deployment
+        name: "{{ app_name }}"
+        namespace: "{{ hardened_namespace }}"
+        merge_type: strategic-merge
+        definition:
+          spec:
+            template:
+              spec:
+                automountServiceAccountToken: false
+                securityContext:
+                  runAsNonRoot: true
+                  runAsUser: 10001   # must match expected_uid
+                  runAsGroup: 10001   # must match expected_uid
+                  fsGroup: 10001   # must match expected_uid
+                  seccompProfile:
+                    type: RuntimeDefault
+                containers:
+                  - name: app
+                    securityContext:
+                      runAsNonRoot: true
+                      runAsUser: 10001   # must match expected_uid
+                      allowPrivilegeEscalation: false
+                      readOnlyRootFilesystem: true
+                      privileged: false
+                      capabilities:
+                        drop: ["ALL"]
+                      seccompProfile:
+                        type: RuntimeDefault
+        wait: true
+        wait_condition:
+          type: Available
+          status: "True"
+        wait_timeout: 180
+
+    - name: Read the running pods
+      kubernetes.core.k8s_info:
+        kind: Pod
+        namespace: "{{ hardened_namespace }}"
+        label_selectors:
+          - "app.kubernetes.io/name={{ app_name }}"
+        field_selectors:
+          - status.phase=Running
+      register: pods
+
+    - name: VERIFY - running pod specs carry the required SecurityContext
+      ansible.builtin.assert:
+        that:
+          - pods.resources | length > 0
+          - item.spec.securityContext.runAsNonRoot | default(false)
+          - item.spec.securityContext.seccompProfile.type | default('') == 'RuntimeDefault'
+          - item.spec.containers[0].securityContext.allowPrivilegeEscalation | default(true) == false
+          - item.spec.containers[0].securityContext.readOnlyRootFilesystem | default(false)
+          - "'ALL' in (item.spec.containers[0].securityContext.capabilities.drop | default([]))"
+        fail_msg: "Pod {{ item.metadata.name }} is missing required SecurityContext settings"
+        success_msg: "Pod {{ item.metadata.name }} spec is hardened"
+      loop: "{{ pods.resources }}"
+      loop_control:
+        label: "{{ item.metadata.name }}"
+
+    - name: Read runtime facts from inside the container
+      ansible.builtin.include_role:
+        name: kubeshield_runtime_check
+      vars:
+        runtime_check_namespace: "{{ hardened_namespace }}"
+
+    - name: VERIFY - runtime behaviour matches the SecurityContext
+      ansible.builtin.assert:
+        that:
+          - runtime_facts.uid == expected_uid
+          - not runtime_facts.running_as_root
+          - not runtime_facts.root_filesystem_writable
+          - runtime_facts.no_new_privs
+          - runtime_facts.seccomp == 'filter'
+          - runtime_facts.effective_capabilities == '0000000000000000'
+        fail_msg: "Runtime check failed: {{ runtime_facts }}"
+        success_msg: >-
+          uid={{ runtime_facts.uid }}, root FS read-only, no_new_privs=true,
+          seccomp={{ runtime_facts.seccomp }}, CapEff={{ runtime_facts.effective_capabilities }}

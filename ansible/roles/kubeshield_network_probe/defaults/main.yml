@@ -1,0 +1,4 @@
+---
+probe_image: busybox:1.36
+probe_labels: {}
+probe_timeout_seconds: 4

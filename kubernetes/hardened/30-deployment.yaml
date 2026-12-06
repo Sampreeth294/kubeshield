@@ -1,0 +1,99 @@
+# HARDENED Deployment. Requires (applied beforehand):
+#   kubernetes/rbac/hardened-rbac.yaml        -> ServiceAccount kubeshield-app
+#   Secret kubeshield-app-secret              -> created by Ansible
+#                                                (configure_secrets.yml), never
+#                                                committed to Git
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kubeshield-app
+  namespace: kubeshield-hardened
+  labels:
+    app.kubernetes.io/name: kubeshield-app
+    kubeshield.io/environment: hardened
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: kubeshield-app
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: kubeshield-app
+        kubeshield.io/environment: hardened
+    spec:
+      serviceAccountName: kubeshield-app
+      automountServiceAccountToken: false     # the app never calls the K8s API
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: app
+          image: kubeshield:hardened
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: APP_ENVIRONMENT
+              value: hardened
+            - name: APP_MOUNT_DIR
+              value: /var/run/secrets/kubeshield
+            - name: APP_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: kubeshield-app-secret
+                  key: db-password
+          envFrom:
+            - configMapRef:
+                name: kubeshield-app-config
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            privileged: false
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 250m
+              memory: 128Mi
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp                 # only writable path
+            - name: app-secret
+              mountPath: /var/run/secrets/kubeshield
+              readOnly: true
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 32Mi
+        - name: app-secret
+          secret:
+            secretName: kubeshield-app-secret
+            defaultMode: 0400
+            items:
+              - key: api-key
+                path: api-key

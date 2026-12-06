@@ -1,0 +1,66 @@
+---
+# Runs a short-lived pod that tries to reach probe_url and reports whether the
+# connection succeeded. Used to PROVE NetworkPolicy enforcement instead of
+# assuming it. The pod is compliant with the "restricted" Pod Security
+# Standard so it can run in either namespace.
+# Inputs : probe_name, probe_namespace, probe_url, probe_labels
+# Output : probe_reachable (bool)
+- name: "Remove any previous probe pod {{ probe_name }}"
+  kubernetes.core.k8s:
+    state: absent
+    kind: Pod
+    name: "{{ probe_name }}"
+    namespace: "{{ probe_namespace }}"
+    wait: true
+
+- name: "Start probe pod {{ probe_name }} in {{ probe_namespace }}"
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Pod
+      metadata:
+        name: "{{ probe_name }}"
+        namespace: "{{ probe_namespace }}"
+        labels: "{{ {'app.kubernetes.io/name': 'kubeshield-probe'} | combine(probe_labels) }}"
+      spec:
+        restartPolicy: Never
+        automountServiceAccountToken: false
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 65534
+          seccompProfile: { type: RuntimeDefault }
+        containers:
+          - name: probe
+            image: "{{ probe_image }}"
+            command: ["wget", "-T", "{{ probe_timeout_seconds | string }}", "-q", "-O", "/dev/null", "{{ probe_url }}"]
+            securityContext:
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              capabilities: { drop: ["ALL"] }
+            resources:
+              requests: { cpu: 10m, memory: 16Mi }
+              limits: { cpu: 100m, memory: 32Mi }
+
+- name: "Wait for probe {{ probe_name }} to finish"
+  kubernetes.core.k8s_info:
+    kind: Pod
+    name: "{{ probe_name }}"
+    namespace: "{{ probe_namespace }}"
+  register: probe_pod
+  until: >-
+    probe_pod.resources | length == 1 and
+    probe_pod.resources[0].status.phase | default('') in ['Succeeded', 'Failed']
+  retries: 30
+  delay: 3
+
+- name: Record probe result
+  ansible.builtin.set_fact:
+    probe_reachable: "{{ probe_pod.resources[0].status.phase == 'Succeeded' }}"
+
+- name: "Delete probe pod {{ probe_name }}"
+  kubernetes.core.k8s:
+    state: absent
+    kind: Pod
+    name: "{{ probe_name }}"
+    namespace: "{{ probe_namespace }}"

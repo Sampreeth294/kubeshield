@@ -1,0 +1,88 @@
+---
+# =============================================================================
+# configure_resource_limits.yml
+# Applies LimitRange + ResourceQuota to the hardened namespace and ensures the
+# app container declares CPU/memory requests and limits.
+# =============================================================================
+- name: Configure resource requests and limits
+  hosts: localhost
+  gather_facts: false
+  module_defaults:
+    group/kubernetes.core.k8s:
+      context: "{{ kube_context }}"
+  roles:
+    - kubeshield_preflight
+  vars:
+    app_resources:
+      requests: { cpu: 50m, memory: 64Mi }
+      limits: { cpu: 250m, memory: 128Mi }
+  tasks:
+    - name: Apply LimitRange and ResourceQuota
+      kubernetes.core.k8s:
+        state: present
+        src: "{{ item }}"
+      loop:
+        - "{{ manifests_dir }}/hardened/10-limitrange.yaml"
+        - "{{ manifests_dir }}/hardened/11-resourcequota.yaml"
+
+    - name: Check whether the hardened Deployment exists
+      kubernetes.core.k8s_info:
+        kind: Deployment
+        name: "{{ app_name }}"
+        namespace: "{{ hardened_namespace }}"
+      register: deploy_before
+
+    - name: Patch container resources on the Deployment
+      kubernetes.core.k8s:
+        state: patched
+        kind: Deployment
+        name: "{{ app_name }}"
+        namespace: "{{ hardened_namespace }}"
+        merge_type: strategic-merge
+        definition:
+          spec:
+            template:
+              spec:
+                containers:
+                  - name: app
+                    resources: "{{ app_resources }}"
+        wait: true
+        wait_condition:
+          type: Available
+          status: "True"
+        wait_timeout: 180
+      when: deploy_before.resources | length == 1
+
+    - name: Read the Deployment
+      kubernetes.core.k8s_info:
+        kind: Deployment
+        name: "{{ app_name }}"
+        namespace: "{{ hardened_namespace }}"
+      register: deploy_after
+      when: deploy_before.resources | length == 1
+
+    - name: VERIFY - every container has requests and limits
+      ansible.builtin.assert:
+        that:
+          - item.resources.requests.cpu is defined
+          - item.resources.requests.memory is defined
+          - item.resources.limits.cpu is defined
+          - item.resources.limits.memory is defined
+        fail_msg: "Container {{ item.name }} is missing requests/limits"
+        success_msg: "Container {{ item.name }}: requests={{ item.resources.requests }}, limits={{ item.resources.limits }}"
+      loop: "{{ deploy_after.resources[0].spec.template.spec.containers if deploy_after is not skipped else [] }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Read the ResourceQuota usage
+      kubernetes.core.k8s_info:
+        kind: ResourceQuota
+        name: kubeshield-quota
+        namespace: "{{ hardened_namespace }}"
+      register: quota
+
+    - name: VERIFY - ResourceQuota is active
+      ansible.builtin.assert:
+        that:
+          - quota.resources | length == 1
+        success_msg: "Quota used: {{ quota.resources[0].status.used | default({}) }}"

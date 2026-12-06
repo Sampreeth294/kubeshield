@@ -1,0 +1,30 @@
+# Allow DNS lookups (kube-dns) and in-namespace traffic to the app so that
+# labelled client pods can resolve and reach the service.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-dns-and-app-egress
+  namespace: kubeshield-hardened
+spec:
+  podSelector: {}
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: kubeshield-app
+      ports:
+        - protocol: TCP
+          port: 8080

@@ -1,0 +1,34 @@
+# LEAST-PRIVILEGE RBAC for the hardened application.
+# The ServiceAccount may only READ its own ConfigMap (by name). It cannot
+# list Secrets, create pods or touch any other resource.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: kubeshield-app
+  namespace: kubeshield-hardened
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: kubeshield-app-readonly
+  namespace: kubeshield-hardened
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["kubeshield-app-config"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: kubeshield-app-readonly
+  namespace: kubeshield-hardened
+subjects:
+  - kind: ServiceAccount
+    name: kubeshield-app
+    namespace: kubeshield-hardened
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: kubeshield-app-readonly
