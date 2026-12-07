@@ -290,7 +290,7 @@ async def deploy_job(job: Job, env: LabEnv, source: str) -> dict:
     else:
         image = lab.image_ref(env.value)
         await job.step(f"minikube image load {image}")
-        res = await cr.run("minikube", ["-p", lab.minikube_profile, "image", "load", "--overwrite=true", image],
+        res = await cr.run("minikube", ["image", "load", "--overwrite=true", image, "-p", lab.minikube_profile],
                            timeout=900, on_line=job.on_line)
         if not res.ok:
             raise JobFailed("Could not load the image into Minikube - build it first")
